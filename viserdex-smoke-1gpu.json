@@ -1,0 +1,43 @@
+{
+  "name": "viserdex-goaldex-smoke-1gpu",
+  "description": "1-GPU smoke test for ViserDex/GoalDex custom image (Isaac Lab + gsplat + Vulkan)",
+  "resource_group_id": "rsg-jzzpxthk",
+  "nodes": 1,
+  "cpu": 12,
+  "memory_gb": 64,
+  "gpu": 1,
+  "gpu_type": "N50p-72G",
+  "training_mode": "DDP",
+  "image_kind": "custom",
+  "image_type": "CCR",
+  "image_url": "ccr.ccs.tencentyun.com/<你的命名空间>/viserdex-goaldex:v1",
+  "preset_image_id": "",
+  "framework": "PYTORCH",
+  "framework_environment": "",
+  "workspace": {
+    "archive_all": false,
+    "archive_paths": [],
+    "download_paths": []
+  },
+  "mounts": [
+    {
+      "kind": "COS",
+      "usage": "USER_CODE",
+      "bucket": "train-pro5k-cos-dev-0-1448675441",
+      "region": "ap-shanghai",
+      "source_path": "workspace/vtla/",
+      "mount_path": "/workspace/code",
+      "read_only": true
+    },
+    {
+      "kind": "COS",
+      "usage": "OUTPUT",
+      "bucket": "train-pro5k-cos-dev-0-1448675441",
+      "region": "ap-shanghai",
+      "source_path": "training-outputs/",
+      "mount_path": "/opt/ml/output",
+      "read_only": false
+    }
+  ],
+  "command": "set -eu\nexport ACCEPT_EULA=Y\nexport PRIVACY_CONSENT=Y\nexport OMNI_KIT_ACCEPT_EULA=YES\nexport XDG_CACHE_HOME=/tmp/xdg_cache\nexport WARP_CACHE_DIR=/tmp/warp_cache\nexport OMNI_SERVER_CACHE_DIR=/tmp/omni_cache\nmkdir -p \"$XDG_CACHE_HOME\" \"$WARP_CACHE_DIR\" \"$OMNI_SERVER_CACHE_DIR\" checkpoints/1\n\nif [ -x /workspace/isaaclab/isaaclab.sh ]; then\n  PYRUN=\"/workspace/isaaclab/isaaclab.sh -p\"\nelif [ -x /isaac-sim/python.sh ]; then\n  PYRUN=\"/isaac-sim/python.sh\"\nelse\n  PYRUN=\"python3\"\nfi\necho \"PYRUN=$PYRUN\"\n\ncat << 'PY' > /tmp/viserdex_smoke.py\nimport json, os, pathlib, subprocess, sys\nout_dir = pathlib.Path('checkpoints/1')\nout_dir.mkdir(parents=True, exist_ok=True)\ndef run_cmd(cmd):\n    try:\n        p = subprocess.run(cmd, shell=True, text=True, capture_output=True, timeout=30)\n        return {'rc': p.returncode, 'out': (p.stdout + p.stderr).strip()[:3000]}\n    except Exception as e:\n        return {'rc': -1, 'out': str(e)}\nreport = {\n    'nvidia_smi': run_cmd('nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap --format=csv,noheader'),\n    'nvidia_driver_caps': os.environ.get('NVIDIA_DRIVER_CAPABILITIES', ''),\n    'vulkaninfo': run_cmd('vulkaninfo --summary 2>&1 | head -n 45'),\n    'disk': run_cmd('df -h / /tmp /dev/shm'),\n    'imports': {}, 'torch_cuda': {}, 'gsplat_test': {},\n}\ntry:\n    import torch\n    assert torch.cuda.is_available(), 'CUDA unavailable'\n    cap = torch.cuda.get_device_capability(0)\n    x = torch.randn(256, 256, device='cuda')\n    y = x @ x\n    torch.cuda.synchronize()\n    report['torch_cuda'] = {'ok': True, 'torch': torch.__version__, 'cuda': torch.version.cuda, 'gpu_name': torch.cuda.get_device_name(0), 'compute_cap': list(cap), 'matmul_mean': float(y.mean().item())}\nexcept Exception as e:\n    report['torch_cuda'] = {'ok': False, 'error': repr(e)}\nfor mod in ('numpy','trimesh','open3d','plyfile','kornia','skimage','sklearn','cv2','gsplat','viser','rsl_rl','isaaclab'):\n    try:\n        m = __import__(mod)\n        report['imports'][mod] = {'ok': True, 'version': getattr(m, '__version__', 'unknown')}\n    except Exception as e:\n        report['imports'][mod] = {'ok': False, 'error': repr(e)}\ntry:\n    import torch\n    from gsplat import rasterization\n    d = torch.device('cuda:0')\n    N = 16\n    means = torch.zeros(N, 3, device=d); means[:, 2] = 2.0\n    quats = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=d).repeat(N, 1)\n    scales = torch.full((N, 3), 0.05, device=d)\n    opacities = torch.full((N,), 0.8, device=d)\n    colors = torch.rand(N, 3, device=d)\n    viewmats = torch.eye(4, device=d).unsqueeze(0)\n    Ks = torch.tensor([[[100.0, 0.0, 32.0], [0.0, 100.0, 32.0], [0.0, 0.0, 1.0]]], device=d)\n    renders, alphas, _ = rasterization(means=means, quats=quats, scales=scales, opacities=opacities, colors=colors, viewmats=viewmats, Ks=Ks, width=64, height=64)\n    torch.cuda.synchronize()\n    report['gsplat_test'] = {'ok': True, 'render_shape': list(renders.shape), 'alpha_mean': float(alphas.mean().item())}\nexcept Exception as e:\n    report['gsplat_test'] = {'ok': False, 'error': repr(e)}\n(out_dir / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')\n(out_dir / 'COMPLETE').write_text('1\\n', encoding='utf-8')\nprint(json.dumps(report, ensure_ascii=False, indent=2), flush=True)\nPY\n\n$PYRUN /tmp/viserdex_smoke.py\n"
+}
