@@ -4,30 +4,26 @@ on:
   workflow_dispatch:
 
 permissions:
+  contents: read
   packages: read
 
 jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to CCR
-        uses: docker/login-action@v3
-        with:
-          registry: ccr.ccs.tencentyun.com
-          username: ${{ secrets.CCR_USERNAME }}
-          password: ${{ secrets.CCR_PASSWORD }}
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Copy image without rebuilding
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Copy image from GHCR to CCR (HTTP/1.1, Docker v2s2, with retries)
         env:
-          DESTINATION: ${{ secrets.CCR_IMAGE }}
           OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DESTINATION: ${{ secrets.CCR_IMAGE }}
+          CCR_USER: ${{ secrets.CCR_USERNAME }}
+          CCR_PASS: ${{ secrets.CCR_PASSWORD }}
+          GODEBUG: http2client=0
         run: |
           set -eu
           SOURCE="ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/viserdex-goaldex:v3"
@@ -35,6 +31,12 @@ jobs:
             ccr.ccs.tencentyun.com/*/viserdex-goaldex:v3) ;;
             *) echo 'CCR_IMAGE is missing or does not match the expected destination' >&2; exit 1 ;;
           esac
-          docker buildx imagetools inspect "$SOURCE"
-          docker buildx imagetools create --tag "$DESTINATION" "$SOURCE"
-          docker buildx imagetools inspect "$DESTINATION"
+          echo "Source: $SOURCE"
+          skopeo copy \
+            --retry-times 5 \
+            --format v2s2 \
+            --src-creds "${OWNER}:${GH_TOKEN}" \
+            --dest-creds "${CCR_USER}:${CCR_PASS}" \
+            "docker://${SOURCE}" \
+            "docker://${DESTINATION}"
+          skopeo inspect --creds "${CCR_USER}:${CCR_PASS}" "docker://${DESTINATION}" | head -n 30
