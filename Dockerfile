@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         util-linux \
         openssh-server \
         ca-certificates \
+        python3 \
         git \
         curl \
         build-essential \
