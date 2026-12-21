@@ -100,3 +100,7 @@ RUN set -eux; \
 RUN mkdir -p /workspace/code /opt/ml/output /tmp/xdg_cache /tmp/warp_cache /tmp/omni_cache
 
 WORKDIR /workspace
+
+# 5. Clear Isaac Sim's default ENTRYPOINT ['/isaac-sim/runheadless.sh'] so TI-ONE can execute arbitrary bash commands
+ENTRYPOINT []
+CMD ["/bin/bash"]
