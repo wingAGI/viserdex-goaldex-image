@@ -1,13 +1,13 @@
-# Slim runtime image: keep v5 base (already on CCR) and copy only the AOT-compiled gsplat_cuda.so (sm_120) from v6.
+# Slim runtime image: keep v5 base (already on CCR) and copy only the 19MB AOT-compiled gsplat_cuda.so (sm_120) from v6.
 FROM ghcr.io/wingagi/viserdex-goaldex:v6 AS builder
 
 FROM ghcr.io/wingagi/viserdex-goaldex:v5
 USER root
 
-# Copy compiled gsplat_cuda.so out of /tmp into a persistent location AND site-packages/gsplat/csrc.so
-COPY --from=builder /tmp/xdg_cache/torch_extensions/py311_cu128/gsplat_cuda/gsplat_cuda.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so
-RUN set -eu;     mkdir -p /opt/torch_extensions/py311_cu128/gsplat_cuda;     cp /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /opt/torch_extensions/py311_cu128/gsplat_cuda/gsplat_cuda.so;     cp /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so;     chmod -R a+rX /opt/torch_extensions;     chmod 0755 /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so;     ls -lh /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so;     /workspace/isaaclab/_isaac_sim/python.sh -c "import numpy, gsplat; from gsplat.cuda import _backend; print('_C:', _backend._C); assert numpy.__version__ == '1.26.4'; assert _backend._C is not None, 'gsplat _C is None!'; print('V7 SLIM GSPLAT OK!')"
+COPY --from=builder /tmp/xdg_cache/torch_extensions/py311_cu128/gsplat_cuda/gsplat_cuda.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so
+COPY patch_gsplat_backend.py /tmp/patch_gsplat_backend.py
 
-ENV TORCH_EXTENSIONS_DIR=/opt/torch_extensions
+RUN set -eu;     chmod 0755 /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so;     /workspace/isaaclab/_isaac_sim/python.sh /tmp/patch_gsplat_backend.py;     rm -f /tmp/patch_gsplat_backend.py;     /workspace/isaaclab/_isaac_sim/python.sh -c "import numpy, gsplat; from gsplat.cuda import _backend; assert numpy.__version__ == '1.26.4'; assert _backend._C is not None, 'gsplat _C is None!'; print('CameraModelType:', _backend._C.CameraModelType); print('V7 SLIM GSPLAT OK!')"
+
 ENTRYPOINT []
 CMD ["/bin/bash"]
