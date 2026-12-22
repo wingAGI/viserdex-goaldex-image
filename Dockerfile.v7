@@ -1,9 +1,13 @@
-# Slim runtime image: keep v5 base (already on CCR) and copy only AOT-compiled gsplat (sm_120) from v6.
+# Slim runtime image: keep v5 base (already on CCR) and copy only the AOT-compiled gsplat_cuda.so (sm_120) from v6.
 FROM ghcr.io/wingagi/viserdex-goaldex:v6 AS builder
 
 FROM ghcr.io/wingagi/viserdex-goaldex:v5
 USER root
-COPY --from=builder /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat
-RUN set -eu;     chmod -R a+rX /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat;     /workspace/isaaclab/_isaac_sim/python.sh -c "import os, glob, numpy, gsplat; from gsplat.cuda import _backend; gdir=os.path.dirname(gsplat.__file__); sos=glob.glob(gdir+'/**/*.so', recursive=True); print('gsplat sos:', sos); print('_C:', _backend._C); assert numpy.__version__ == '1.26.4'; assert _backend._C is not None, 'gsplat _C is None!'; print('V7 SLIM GSPLAT OK!')"
+
+# Copy compiled gsplat_cuda.so out of /tmp into a persistent location AND site-packages/gsplat/csrc.so
+COPY --from=builder /tmp/xdg_cache/torch_extensions/py311_cu128/gsplat_cuda/gsplat_cuda.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so
+RUN set -eu;     mkdir -p /opt/torch_extensions/py311_cu128/gsplat_cuda;     cp /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /opt/torch_extensions/py311_cu128/gsplat_cuda/gsplat_cuda.so;     cp /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so;     chmod -R a+rX /opt/torch_extensions;     chmod 0755 /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat_cuda.so;     ls -lh /isaac-sim/kit/python/lib/python3.11/site-packages/gsplat/csrc.so;     /workspace/isaaclab/_isaac_sim/python.sh -c "import numpy, gsplat; from gsplat.cuda import _backend; print('_C:', _backend._C); assert numpy.__version__ == '1.26.4'; assert _backend._C is not None, 'gsplat _C is None!'; print('V7 SLIM GSPLAT OK!')"
+
+ENV TORCH_EXTENSIONS_DIR=/opt/torch_extensions
 ENTRYPOINT []
 CMD ["/bin/bash"]
