@@ -1,0 +1,17 @@
+# Patch image over v5: install CUDA 12.8 compiler toolchain and AOT-compile gsplat==1.5.3 for Blackwell (sm_120).
+FROM ghcr.io/wingagi/viserdex-goaldex:v5
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+USER root
+
+# 1. Install CUDA 12.8 minimal dev toolkit (matches torch 2.7.0+cu128)
+RUN set -eux;     . /etc/os-release;     UBU_VER="ubuntu$(echo "$VERSION_ID" | tr -d '.')";     echo "Detected Ubuntu repo: $UBU_VER";     curl -fsSL "https://developer.download.nvidia.com/compute/cuda/repos/${UBU_VER}/x86_64/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb;     dpkg -i /tmp/cuda-keyring.deb;     rm -f /tmp/cuda-keyring.deb;     apt-get update;     apt-get install -y --no-install-recommends         cuda-nvcc-12-8         cuda-cudart-dev-12-8         cuda-cccl-12-8         cuda-nvrtc-dev-12-8         cuda-nvtx-12-8         libcublas-dev-12-8         libcurand-dev-12-8         libcusolver-dev-12-8         libcusparse-dev-12-8;     rm -rf /var/lib/apt/lists/*;     ln -sfn /usr/local/cuda-12.8 /usr/local/cuda;     /usr/local/cuda-12.8/bin/nvcc --version
+
+ENV CUDA_HOME=/usr/local/cuda-12.8     PATH="/usr/local/cuda-12.8/bin:${PATH}"     TORCH_CUDA_ARCH_LIST="12.0"
+
+# 2. AOT-compile gsplat==1.5.3 CUDA extension for sm_120 without altering numpy/torch
+RUN set -eux;     FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="12.0" CUDA_HOME=/usr/local/cuda-12.8 MAX_JOBS=4         /workspace/isaaclab/_isaac_sim/python.sh -m pip install         --no-cache-dir --no-build-isolation --force-reinstall --no-deps "gsplat==1.5.3";     echo "=== Verify gsplat compiled .so and _backend._C ===";     /workspace/isaaclab/_isaac_sim/python.sh -c "import os, glob, numpy, gsplat; from gsplat.cuda import _backend; gdir=os.path.dirname(gsplat.__file__); sos=glob.glob(gdir+'/**/*.so', recursive=True); print('gsplat sos:', sos); print('_C:', _backend._C); assert numpy.__version__ == '1.26.4', numpy.__version__; assert _backend._C is not None, 'gsplat _C is still None!'; print('GSPLAT AOT OK!')"
+
+ENTRYPOINT []
+CMD ["/bin/bash"]
