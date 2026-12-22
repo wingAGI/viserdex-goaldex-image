@@ -1,0 +1,26 @@
+# Patch image over v3 to fix /isaac-sim permissions for TI-ONE user-namespace runtime.
+FROM ghcr.io/wingagi/viserdex-goaldex:v3
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+USER root
+RUN set -eu; \
+    echo "=== BEFORE ==="; \
+    stat /isaac-sim; \
+    # Fix directories missing o+rx
+    dcount=$(find /isaac-sim -type d \( ! -perm -o=r -o ! -perm -o=x \) -print -exec chmod o+rx {} + | wc -l); \
+    echo "Fixed dirs: $dcount"; \
+    # Fix regular files missing o+r
+    fcount=$(find /isaac-sim -type f ! -perm -o=r -print -exec chmod o+r {} + | wc -l); \
+    echo "Fixed unreadable files: $fcount"; \
+    # Fix executable files (u+x or g+x) missing o+x
+    xcount=$(find /isaac-sim -type f \( -perm -u=x -o -perm -g=x \) ! -perm -o=x -print -exec chmod o+x {} + | wc -l); \
+    echo "Fixed non-other-exec files: $xcount"; \
+    echo "=== AFTER ==="; \
+    stat /isaac-sim; \
+    test -r /isaac-sim/python.sh && test -x /isaac-sim/python.sh; \
+    echo "python.sh permissions OK"
+
+# Clear entrypoint just in case
+ENTRYPOINT []
+CMD ["/bin/bash"]
