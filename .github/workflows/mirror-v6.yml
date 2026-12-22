@@ -1,0 +1,42 @@
+name: Mirror v6 to CCR (with timeout)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Mirror v6 from GHCR to CCR
+        env:
+          OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CCR_IMAGE_V3: ${{ secrets.CCR_IMAGE }}
+          CCR_USER: ${{ secrets.CCR_USERNAME }}
+          CCR_PASS: ${{ secrets.CCR_PASSWORD }}
+          GODEBUG: http2client=0
+        run: |
+          set -eu
+          SOURCE="ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/viserdex-goaldex:v6"
+          DEST="${CCR_IMAGE_V3%:v3}:v6"
+          echo "Mirroring $SOURCE -> $DEST"
+          for i in 1 2 3; do
+            echo "=== Attempt $i ==="
+            if timeout 8m skopeo copy               --retry-times 2               --format v2s2               --src-creds "${OWNER}:${GH_TOKEN}"               --dest-creds "${CCR_USER}:${CCR_PASS}"               "docker://${SOURCE}"               "docker://${DEST}"; then
+              echo "SUCCESS on attempt $i"
+              skopeo inspect --creds "${CCR_USER}:${CCR_PASS}" "docker://${DEST}" | head -n 20
+              exit 0
+            fi
+            echo "Attempt $i failed/timed out, retrying in 10s..."
+            sleep 10
+          done
+          exit 1
