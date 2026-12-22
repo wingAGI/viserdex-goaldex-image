@@ -1,0 +1,57 @@
+# Patch image over v4: install libusb-1.0-0 for open3d and fix broken torch _structures.py symlink.
+FROM ghcr.io/wingagi/viserdex-goaldex:v4
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+USER root
+
+# 1. System library required by open3d pybind
+RUN apt-get update && apt-get install -y --no-install-recommends libusb-1.0-0     && rm -rf /var/lib/apt/lists/*
+
+# 2. Fix broken symlink in torch/_vendor/packaging/_structures.py and audit other broken symlinks
+RUN set -eu;     TARGET=/isaac-sim/exts/omni.isaac.ml_archive/pip_prebundle/torch/_vendor/packaging/_structures.py;     if [ ! -e "$TARGET" ]; then         echo "Fixing broken symlink: $TARGET";         rm -f "$TARGET";         cat << 'PYEOF' > "$TARGET"
+# Standard vendored packaging._structures shim (Infinity / NegativeInfinity).
+class InfinityType:
+    def __repr__(self) -> str:
+        return "Infinity"
+    def __hash__(self) -> int:
+        return hash(repr(self))
+    def __lt__(self, other: object) -> bool:
+        return False
+    def __le__(self, other: object) -> bool:
+        return False
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, self.__class__)
+    def __gt__(self, other: object) -> bool:
+        return True
+    def __ge__(self, other: object) -> bool:
+        return True
+    def __neg__(self) -> "NegativeInfinityType":
+        return NegativeInfinity
+
+Infinity = InfinityType()
+
+class NegativeInfinityType:
+    def __repr__(self) -> str:
+        return "-Infinity"
+    def __hash__(self) -> int:
+        return hash(repr(self))
+    def __lt__(self, other: object) -> bool:
+        return True
+    def __le__(self, other: object) -> bool:
+        return True
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, self.__class__)
+    def __gt__(self, other: object) -> bool:
+        return False
+    def __ge__(self, other: object) -> bool:
+        return False
+    def __neg__(self) -> InfinityType:
+        return Infinity
+
+NegativeInfinity = NegativeInfinityType()
+PYEOF
+        chmod 0644 "$TARGET";     fi;     echo "=== Broken symlinks under omni.isaac.ml_archive ===";     find /isaac-sim/exts/omni.isaac.ml_archive -xtype l -ls 2>/dev/null | head -n 30 || true;     echo "=== Build-time import verification ===";     /workspace/isaaclab/_isaac_sim/python.sh -c "import torch, kornia, gsplat, open3d, numpy, trimesh, plyfile, skimage, sklearn, cv2, viser, rsl_rl, isaaclab; assert numpy.__version__ == '1.26.4', numpy.__version__; print('ALL IMPORTS OK | torch=', torch.__version__, 'numpy=', numpy.__version__, 'open3d=', open3d.__version__, 'gsplat=', gsplat.__version__)"
+
+ENTRYPOINT []
+CMD ["/bin/bash"]
