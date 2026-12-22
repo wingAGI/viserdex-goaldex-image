@@ -1,0 +1,63 @@
+name: Build slim v7 & Mirror to CCR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet                       /usr/local/lib/android                       /opt/ghc                       /opt/hostedtoolcache/CodeQL                       /usr/local/.ghcup
+          docker system prune -af || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push slim v7 to GHCR
+        run: |
+          set -eu
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG="ghcr.io/${OWNER_LC}/viserdex-goaldex:v7"
+          docker build --platform linux/amd64 -f Dockerfile.v7 -t "$TAG" .
+          docker push "$TAG"
+          echo "GHCR_V7=$TAG" >> "$GITHUB_ENV"
+
+      - name: Free local docker images before skopeo mirror
+        run: |
+          docker system prune -af || true
+          df -h
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Mirror slim v7 GHCR -> CCR (HTTP/1.1, v2s2)
+        env:
+          OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CCR_IMAGE_V3: ${{ secrets.CCR_IMAGE }}
+          CCR_USER: ${{ secrets.CCR_USERNAME }}
+          CCR_PASS: ${{ secrets.CCR_PASSWORD }}
+          GODEBUG: http2client=0
+        run: |
+          set -eu
+          SOURCE="${GHCR_V7}"
+          DEST="${CCR_IMAGE_V3%:v3}:v7"
+          echo "Mirroring $SOURCE -> $DEST"
+          skopeo copy             --retry-times 5             --format v2s2             --src-creds "${OWNER}:${GH_TOKEN}"             --dest-creds "${CCR_USER}:${CCR_PASS}"             "docker://${SOURCE}"             "docker://${DEST}"
+          skopeo inspect --creds "${CCR_USER}:${CCR_PASS}" "docker://${DEST}" | head -n 20
