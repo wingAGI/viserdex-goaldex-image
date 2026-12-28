@@ -10,6 +10,7 @@ permissions:
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     steps:
       - name: Maximize free disk space
         run: |
@@ -54,7 +55,7 @@ jobs:
           echo "Pushing /tmp/img_dir -> $DEST"
           for i in 1 2 3 4; do
             echo "=== Push attempt $i ==="
-            if timeout 15m skopeo copy --retry-times 3 --format v2s2 \
+            if timeout 90m skopeo copy --retry-times 5 --format v2s2 \
                 --dest-creds "${CCR_USER}:${CCR_PASS}" \
                 "dir:/tmp/img_dir" "docker://${DEST}"; then
               echo "MIRRORED_CCR=${DEST}"
