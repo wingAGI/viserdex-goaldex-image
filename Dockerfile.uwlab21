@@ -1,0 +1,143 @@
+# syntax=docker/dockerfile:1
+# X179 Unified Dual-Backend (PhysX + Newton/MJWarp) Training Image for Tencent Cloud TI-ONE pro5k
+#
+# Target hardware: NVIDIA RTX PRO 5000 72GB Blackwell (N50p-72G, sm_120, driver 580.x)
+# Target stack:
+#   - Base:      nvcr.io/nvidia/isaac-lab:3.1.0 (Isaac Sim 6.3.0 + Isaac Lab 3.1.0 + Python 3.12 + uv)
+#   - Physics:   Isaac Sim PhysX (isaacsim_physx) + Newton 1.9.0 / Warp 1.20.1 / MuJoCo-Warp (newton_mjwarp)
+#   - Framework: UWLab 2.1.0 (UW-Lab/UWLab@v2.1.0) + UW-Lab RSL-RL 6.1.0 fork
+#   - Extras:    trimesh, pyyaml, pytest, toml, zarr, rtree, cmaes, pybullet
+#
+# Build:
+#   docker build --platform linux/amd64 --provenance=false -t ccr.ccs.tencentyun.com/wingagi/x179-uwlab21:v1 .
+
+ARG BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.1.0
+FROM ${BASE_IMAGE}
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+USER root
+
+ARG UWLAB_REF=v2.1.0
+ARG RSL_RL_COMMIT=1534931153199d9b996611d7ffed717483916625
+# UWLab 2.1 pins torch==2.11.0+cu128 on x86_64 so CUDA works across both R570 (CUDA 12.8)
+# and R580 (CUDA 13.0) drivers, and matches the prebuilt pytorch3d cp312 wheel.
+# Set TORCH_CUDA_FLAVOR=keep to retain Isaac Lab 3.1.0's default PyPI cu130 torch wheel.
+ARG TORCH_CUDA_FLAVOR=cu128
+ARG INSTALL_PYTORCH3D=0
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    ACCEPT_EULA=Y \
+    PRIVACY_CONSENT=Y \
+    OMNI_KIT_ACCEPT_EULA=YES \
+    XDG_CACHE_HOME=/tmp/xdg_cache \
+    WARP_CACHE_DIR=/tmp/warp_cache \
+    OMNI_SERVER_CACHE_DIR=/tmp/omni_cache \
+    TORCH_CUDA_ARCH_LIST="12.0" \
+    MUJOCO_GL=disable \
+    WANDB_MODE=disabled \
+    ISAACSIM_ROOT_PATH=/isaac-sim \
+    ISAACLAB_PATH=/workspace/isaaclab \
+    UWLAB_PATH=/workspace/uwlab \
+    VIRTUAL_ENV=/opt/isaaclab-venv \
+    UV_PROJECT_ENVIRONMENT=/opt/isaaclab-venv \
+    UV_PYTHON=/opt/isaaclab-venv/bin/python \
+    UV_NO_SYNC=1 \
+    PATH="/opt/isaaclab-venv/bin:${PATH}"
+
+# 1. TI-ONE required system tools + graphics/spatial utilities
+#    TI-ONE custom images require: bash, coreutils, mount, util-linux, openssh-server, ca-certificates.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        bash \
+        coreutils \
+        mount \
+        util-linux \
+        openssh-server \
+        ca-certificates \
+        git \
+        curl \
+        build-essential \
+        cmake \
+        ninja-build \
+        vulkan-tools \
+        libusb-1.0-0 \
+        libspatialindex-dev \
+    && mkdir -p /run/sshd \
+    && rm -f /etc/ssh/ssh_host_* \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Optional PyTorch cu128 alignment (matches UWLab v2.1.0 uwlab.sh ensure_cuda_torch)
+RUN set -eux; \
+    if [ "${TORCH_CUDA_FLAVOR}" = "cu128" ] && [ "$(uname -m)" = "x86_64" ]; then \
+        uv pip uninstall --python "${UV_PYTHON}" torch torchvision torchaudio || true; \
+        uv pip install --no-cache --python "${UV_PYTHON}" \
+            --index-url https://download.pytorch.org/whl/cu128 \
+            "torch==2.11.0" "torchvision==0.26.0"; \
+        "${UV_PYTHON}" -c "from isaaclab.cli.prebundles import repoint_prebundle_packages; repoint_prebundle_packages()"; \
+    fi; \
+    "${UV_PYTHON}" -c "import sys, torch; print('Python:', sys.version); print('Torch:', torch.__version__, 'CUDA:', torch.version.cuda)"
+
+# 3. Clone UWLab 2.1.0 and link _isaac_sim
+RUN set -eux; \
+    git clone --branch "${UWLAB_REF}" --depth 1 https://github.com/UW-Lab/UWLab.git "${UWLAB_PATH}"; \
+    ln -sf "${ISAACSIM_ROOT_PATH}" "${UWLAB_PATH}/_isaac_sim"; \
+    chmod +x "${UWLAB_PATH}/uwlab.sh"
+
+# 4. Install UW-Lab RSL-RL 6.1.0 fork, UWLab 2.1 extensions, and X179 extras into /opt/isaaclab-venv
+#    Isaac Lab 3.1 ships rsl-rl-lib-extras (same rsl_rl module namespace); uninstall it first so
+#    UW-Lab's RSL-RL fork cleanly owns rsl_rl.
+RUN set -eux; \
+    uv pip uninstall --python "${UV_PYTHON}" rsl-rl-lib-extras rsl-rl-lib || true; \
+    uv pip install --no-cache --python "${UV_PYTHON}" \
+        "rsl-rl-lib @ git+https://github.com/UW-Lab/rsl_rl.git@${RSL_RL_COMMIT}" \
+        "wandb>=0.19.6,<0.20" \
+        "pybullet" \
+        "rtree" \
+        "zarr==2.18.3" \
+        "numcodecs==0.13.1" \
+        "cmaes" \
+        "toml" \
+        "trimesh>=4.6.8" \
+        "pyyaml" \
+        "pytest"; \
+    # Ensure mujoco-warp is present for newton_mjwarp backend
+    "${UV_PYTHON}" -c "import mujoco_warp" 2>/dev/null || \
+        uv pip install --no-cache --python "${UV_PYTHON}" "mujoco~=4.1.0" "mujoco-warp~=4.1.0"; \
+    # Editable install of all 4 UWLab 2.1 extensions without re-resolving pinned Isaac Lab deps
+    uv pip install --no-cache --no-deps --no-build-isolation --python "${UV_PYTHON}" \
+        -e "${UWLAB_PATH}/source/uwlab" \
+        -e "${UWLAB_PATH}/source/uwlab_assets" \
+        -e "${UWLAB_PATH}/source/uwlab_rl" \
+        -e "${UWLAB_PATH}/source/uwlab_tasks"; \
+    if [ "${INSTALL_PYTORCH3D}" = "1" ] && [ "$(uname -m)" = "x86_64" ]; then \
+        uv pip install --no-cache --no-deps --python "${UV_PYTHON}" \
+            "https://github.com/MiroPsota/torch_packages_builder/releases/download/pytorch3d-0.7.9/pytorch3d-0.7.9%2Bpt2.10.0cu128-cp312-cp312-linux_x86_64.whl"; \
+    fi
+
+# 5. TI-ONE user-namespace permission fix (Handbook Section 2.3)
+#    In TI-ONE user namespaces, upstream UID 1234 (/isaac-sim) maps to nobody and fails with
+#    Permission denied even for root unless o+rx (dirs/bins) and o+r (files) are granted.
+RUN set -eux; \
+    chmod -R a+rX \
+        "${ISAACSIM_ROOT_PATH}" \
+        "${VIRTUAL_ENV}" \
+        "${ISAACLAB_PATH}" \
+        "${UWLAB_PATH}" \
+        /var/cache/hub; \
+    mkdir -p /workspace/code /opt/ml/output /tmp/xdg_cache /tmp/warp_cache /tmp/omni_cache; \
+    chmod 1777 /tmp/xdg_cache /tmp/warp_cache /tmp/omni_cache
+
+# 6. Build-time offline import & permission sanity check (no GPU required)
+RUN set -eux; \
+    test -r "${ISAACSIM_ROOT_PATH}/python.sh"; \
+    "${UV_PYTHON}" -c "\
+import sys, torch, numpy, warp, newton, mujoco, mujoco_warp, trimesh, yaml, pytest, rsl_rl, isaaclab, isaaclab_newton, isaaclab_isaacsim, uwlab, uwlab_rl, uwlab_tasks; \
+assert sys.version_info[:2] == (3, 12), sys.version; \
+print('SANITY OK:', sys.version.split()[0], 'torch', torch.__version__, 'newton', getattr(newton, '__version__', '?'), 'warp', getattr(warp, '__version__', '?'))"
+
+USER root
+WORKDIR /workspace/uwlab
+
+ENTRYPOINT []
+CMD ["bash"]
