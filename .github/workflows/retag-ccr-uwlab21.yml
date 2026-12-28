@@ -1,0 +1,32 @@
+name: Retag x179-uwlab21:v1 into authorized CCR repo
+
+on:
+  workflow_dispatch:
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Server-side cross-mount x179-uwlab21:v1 -> viserdex-goaldex:uwlab21-v1
+        env:
+          CCR_IMAGE_V3: ${{ secrets.CCR_IMAGE }}
+          CCR_USER: ${{ secrets.CCR_USERNAME }}
+          CCR_PASS: ${{ secrets.CCR_PASSWORD }}
+          GODEBUG: http2client=0
+        run: |
+          set -eu
+          SRC="${CCR_IMAGE_V3%/*}/x179-uwlab21:v1"
+          DEST="${CCR_IMAGE_V3%:*}:uwlab21-v1"
+          echo "Cross-mounting $SRC -> $DEST"
+          skopeo copy --retry-times 3 --format v2s2 \
+            --src-creds "${CCR_USER}:${CCR_PASS}" \
+            --dest-creds "${CCR_USER}:${CCR_PASS}" \
+            "docker://${SRC}" "docker://${DEST}"
+          echo "DONE_DEST=${DEST}"
+          skopeo inspect --creds "${CCR_USER}:${CCR_PASS}" "docker://${DEST}" | head -n 15
