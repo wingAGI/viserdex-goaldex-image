@@ -20,10 +20,9 @@ USER root
 
 ARG UWLAB_REF=v2.1.0
 ARG RSL_RL_COMMIT=1534931153199d9b996611d7ffed717483916625
-# UWLab 2.1 pins torch==2.11.0+cu128 on x86_64 so CUDA works across both R570 (CUDA 12.8)
-# and R580 (CUDA 13.0) drivers, and matches the prebuilt pytorch3d cp312 wheel.
-# Set TORCH_CUDA_FLAVOR=keep to retain Isaac Lab 3.1.0's default PyPI cu130 torch wheel.
-ARG TORCH_CUDA_FLAVOR=cu128
+# Keep Isaac Lab 3.1.0's built-in PyTorch by default (works natively on TI-ONE pro5k R580/CUDA 13.0
+# driver and avoids a 4 GB duplicate overlayfs layer). Set TORCH_CUDA_FLAVOR=cu128 only for R570 hosts.
+ARG TORCH_CUDA_FLAVOR=keep
 ARG INSTALL_PYTORCH3D=0
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -116,15 +115,15 @@ RUN set -eux; \
     fi
 
 # 5. TI-ONE user-namespace permission fix (Handbook Section 2.3)
-#    In TI-ONE user namespaces, upstream UID 1234 (/isaac-sim) maps to nobody and fails with
-#    Permission denied even for root unless o+rx (dirs/bins) and o+r (files) are granted.
+#    Only chmod directories/files that actually lack world-read/exec bits so overlayfs does NOT
+#    copy-up tens of GB of already-readable /isaac-sim files into a giant duplicate layer.
 RUN set -eux; \
-    chmod -R a+rX \
-        "${ISAACSIM_ROOT_PATH}" \
-        "${VIRTUAL_ENV}" \
-        "${ISAACLAB_PATH}" \
-        "${UWLAB_PATH}" \
-        /var/cache/hub; \
+    for d in "${ISAACSIM_ROOT_PATH}" "${VIRTUAL_ENV}" "${ISAACLAB_PATH}" "${UWLAB_PATH}" /var/cache/hub; do \
+        [ -e "$d" ] || continue; \
+        find "$d" -type d ! -perm -o+rx -exec chmod o+rx {} +; \
+        find "$d" -type f ! -perm -o+r -exec chmod o+r {} +; \
+        find "$d" -type f -perm /u+x ! -perm -o+x -exec chmod o+x {} +; \
+    done; \
     mkdir -p /workspace/code /opt/ml/output /tmp/xdg_cache /tmp/warp_cache /tmp/omni_cache; \
     chmod 1777 /tmp/xdg_cache /tmp/warp_cache /tmp/omni_cache
 
